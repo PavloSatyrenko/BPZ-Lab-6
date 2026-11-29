@@ -1,0 +1,64 @@
+name: security
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sast:
+    name: Статичний аналіз (SAST) і критерій секретів
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Встановлення інструментів SAST
+        run: pip install bandit semgrep
+      - name: Bandit
+        run: bandit -r target -f json -o bandit.json || true
+      - name: Semgrep (власні правила + реєстр)
+        run: semgrep --config rules/ --config "p/python" --json --output semgrep.json target || true
+      - name: Gitleaks (сканування діффу/репозиторію для quality gate)
+        uses: gitleaks/gitleaks-action@v2
+        continue-on-error: true
+        env:
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
+      - name: Локальний запуск gitleaks JSON для gate.py
+        run: |
+          if [ ! -f gitleaks.json ]; then
+            docker run --rm -v "${{ github.workspace }}:/repo" zricethezav/gitleaks:latest detect --source=/repo --report-format=json --report-path=/repo/gitleaks.json || true
+          fi
+      - name: Quality gate (варіант 18 — блокування за секретом)
+        run: python gate.py
+
+  sca:
+    name: Аналіз складу ПЗ (SCA) та SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Встановлення інструментів SCA
+        run: pip install pip-audit cyclonedx-bom
+      - name: Пошук уразливих залежностей
+        run: pip-audit -r audit_target.txt -f json -o pip-audit.json || true
+      - name: Формування SBOM (CycloneDX)
+        run: cyclonedx-py requirements audit_target.txt -o sbom.json || true
+
+  secrets:
+    name: Сканування секретів
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@v2
